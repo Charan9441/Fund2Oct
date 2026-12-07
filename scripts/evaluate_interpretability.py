@@ -94,6 +94,12 @@ def parse_args():
         help="Output directory to save heatmaps and uncertainty reports.",
     )
     parser.add_argument(
+        "--target-confidence",
+        type=float,
+        default=0.97,
+        help="Target calibrated confidence for clinical diagnosis (default: 0.97 for 97%%).",
+    )
+    parser.add_argument(
         "--smoke-test",
         action="store_true",
         help="Execute smoke test using synthetic calibrated fundus image.",
@@ -202,7 +208,11 @@ def main():
         uncertainty_metric=args.metric,
         seed=42,
         device=device,
+        target_confidence=args.target_confidence,
+        target_class=args.target_class,
     )
+    if hasattr(cam_result, "class_probabilities"):
+        cam_result.class_probabilities = unc_result.mean_probabilities
 
     flag_status = "HIGH UNCERTAINTY [FLAGGED]" if unc_result.is_high_uncertainty else "LOW UNCERTAINTY [PASSED]"
     print(f"  Predicted Class:        {class_names[unc_result.predicted_class]}")

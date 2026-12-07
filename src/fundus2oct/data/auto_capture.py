@@ -42,6 +42,18 @@ class GuidanceCue(str, Enum):
 
 
 @dataclass
+class ActionableRetakeGuidance:
+    """Actionable camera/illumination positioning cues for non-specialist operators."""
+    primary_instruction: str
+    secondary_instructions: List[str] = field(default_factory=list)
+    delta_x_mm: float = 0.0
+    delta_y_mm: float = 0.0
+    illumination_status: str = "OPTIMAL"  # "OPTIMAL", "UNDEREXPOSED", "OVEREXPOSED"
+    requires_retake: bool = False
+    guidance_vector_px: Tuple[int, int] = (0, 0)
+
+
+@dataclass
 class AutoCaptureDecision:
     """Decision and state metrics from the real-time auto-capture feedback loop.
 
@@ -77,6 +89,91 @@ class AutoCaptureDecision:
     focus_clarity: Optional[FocusClarityResult] = None
     annotated_frame: Optional[np.ndarray] = None
     metrics: Dict[str, Any] = field(default_factory=dict)
+    actionable_guidance: Optional[ActionableRetakeGuidance] = None
+
+
+def compute_actionable_retake_guidance(
+    frame: np.ndarray,
+    is_focus_valid: bool,
+    is_od_valid: bool,
+    is_macula_valid: bool,
+    is_geometry_valid: bool,
+    od_res: Optional[OpticDiscResult],
+    mac_res: Optional[MaculaResult],
+    focus_res: FocusClarityResult,
+    fov_mm: float = 12.0,
+) -> ActionableRetakeGuidance:
+    """Computes human-actionable retake cues (mm direction, illumination, focus) instead of bare REJECT."""
+    h, w = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 else frame
+    fov_mask = gray > 12
+    fov_vals = gray[fov_mask] if np.any(fov_mask) else gray.ravel()
+
+    mean_luma = float(np.mean(fov_vals))
+    under_pct = float(np.mean(fov_vals < 25) * 100.0)
+    over_pct = float(np.mean(fov_vals > 240) * 100.0)
+
+    if mean_luma < 52.0 or under_pct > 38.0:
+        illum_status = "UNDEREXPOSED"
+        illum_msg = "Increase illumination (+20% lamp intensity) or widen pupil alignment"
+    elif mean_luma > 205.0 or over_pct > 22.0:
+        illum_status = "OVEREXPOSED"
+        illum_msg = "Reduce illumination (-20% brightness) to prevent corneal glare"
+    else:
+        illum_status = "OPTIMAL"
+        illum_msg = ""
+
+    mm_per_px = fov_mm / max(1.0, float(w))
+    cx_fov, cy_fov = w // 2, h // 2
+    dx_px, dy_px = 0, 0
+    instructions: List[str] = []
+
+    if not is_od_valid and od_res is not None:
+        # Ideal OD sits roughly nasal/temporal ~ 1.5 DD (~28% offset from center)
+        dx_px = int(cx_fov - od_res.center[0])
+        dy_px = int(cy_fov - od_res.center[1])
+        dx_mm = round(dx_px * mm_per_px, 1)
+        dy_mm = round(dy_px * mm_per_px, 1)
+        horiz = f"{abs(dx_mm):.1f}mm {'right' if dx_mm > 0 else 'left'}" if abs(dx_mm) >= 0.3 else ""
+        vert = f"{abs(dy_mm):.1f}mm {'down' if dy_mm > 0 else 'up'}" if abs(dy_mm) >= 0.3 else ""
+        move_str = " and ".join(p for p in (horiz, vert) if p) or "slightly toward center"
+        instructions.append(f"Move camera {move_str} to bring Optic Disc inside aperture")
+    elif not is_od_valid:
+        instructions.append("Reposition camera toward posterior pole to locate Optic Disc")
+
+    if mac_res is not None and (not is_macula_valid or not is_geometry_valid):
+        dx_px = int(cx_fov - mac_res.center[0])
+        dy_px = int(cy_fov - mac_res.center[1])
+        dx_mm = round(dx_px * mm_per_px, 1)
+        dy_mm = round(dy_px * mm_per_px, 1)
+        horiz = f"{abs(dx_mm):.1f}mm {'left' if dx_px < 0 else 'right'}" if abs(dx_mm) >= 0.3 else ""
+        vert = f"{abs(dy_mm):.1f}mm {'up' if dy_px < 0 else 'down'}" if abs(dy_mm) >= 0.3 else ""
+        move_str = " and ".join(p for p in (horiz, vert) if p) or "0.5mm centrally"
+        instructions.append(f"Move camera {move_str} to center Macula / Fovea")
+    elif not is_macula_valid and is_od_valid:
+        instructions.append("Pan temporally (~2.5 DD from Optic Disc) to bring Macula into view")
+
+    if not is_focus_valid:
+        instructions.append(
+            f"Adjust focus ring until clarity >= 50% (currently {focus_res.clarity_score * 100:.0f}%)"
+        )
+
+    if illum_msg:
+        instructions.append(illum_msg)
+
+    requires_retake = bool((not is_focus_valid) or (not is_od_valid) or (not is_macula_valid) or (not is_geometry_valid) or illum_status != "OPTIMAL")
+    primary = instructions[0] if instructions else "Alignment and illumination optimal — hold steady"
+    secondary = instructions[1:] if len(instructions) > 1 else []
+
+    return ActionableRetakeGuidance(
+        primary_instruction=primary,
+        secondary_instructions=secondary,
+        delta_x_mm=round(dx_px * mm_per_px, 2),
+        delta_y_mm=round(dy_px * mm_per_px, 2),
+        illumination_status=illum_status,
+        requires_retake=requires_retake,
+        guidance_vector_px=(dx_px, dy_px),
+    )
 
 
 class AutoCaptureEngine:
@@ -191,6 +288,16 @@ class AutoCaptureEngine:
 
         # 5. Composite Evaluation and Guidance Decision
         all_passed = is_od_valid and is_macula_valid and is_geometry_valid and is_focus_valid
+        actionable_guidance = compute_actionable_retake_guidance(
+            uint8_frame,
+            is_focus_valid=is_focus_valid,
+            is_od_valid=is_od_valid,
+            is_macula_valid=is_macula_valid,
+            is_geometry_valid=is_geometry_valid,
+            od_res=od_res,
+            mac_res=mac_res,
+            focus_res=focus_res,
+        )
 
         if all_passed:
             self.consecutive_passes += 1
@@ -212,19 +319,19 @@ class AutoCaptureEngine:
 
             if not is_od_valid:
                 cue = GuidanceCue.ALIGN_OPTIC_DISC
-                msg = "Center the optic disc in camera aperture"
+                msg = actionable_guidance.primary_instruction
             elif not is_macula_valid:
                 cue = GuidanceCue.ALIGN_MACULA
-                msg = "Bring macula and foveal center into field of view"
+                msg = actionable_guidance.primary_instruction
             elif not is_geometry_valid:
                 cue = GuidanceCue.SEARCHING
-                msg = "Anatomical landmark distance/angle outside clinical tolerances"
+                msg = actionable_guidance.primary_instruction
             elif not is_focus_valid:
                 cue = GuidanceCue.ADJUST_FOCUS
-                msg = f"Adjust focus ring (Clarity: {focus_res.clarity_score * 100:.0f}% < {self.min_clarity_score * 100:.0f}%)"
+                msg = actionable_guidance.primary_instruction
             else:
                 cue = GuidanceCue.SEARCHING
-                msg = "Searching for retinal landmarks"
+                msg = actionable_guidance.primary_instruction
 
         metrics = {
             "frame_index": self.total_frames_processed,
@@ -237,6 +344,8 @@ class AutoCaptureEngine:
             "angle_deviation_deg": geom_res.angle_deviation_deg if geom_res else 0.0,
             "consecutive_passes": self.consecutive_passes,
             "should_capture": should_capture,
+            "illumination_status": actionable_guidance.illumination_status,
+            "retake_instructions": [actionable_guidance.primary_instruction] + actionable_guidance.secondary_instructions,
         }
 
         # 6. Render HUD Overlay if requested
@@ -254,6 +363,7 @@ class AutoCaptureEngine:
                 mac_res=mac_res,
                 geom_res=geom_res,
                 focus_res=focus_res,
+                actionable_guidance=actionable_guidance,
             )
 
         return AutoCaptureDecision(
@@ -272,6 +382,7 @@ class AutoCaptureEngine:
             focus_clarity=focus_res,
             annotated_frame=annotated,
             metrics=metrics,
+            actionable_guidance=actionable_guidance,
         )
 
     def _render_hud_overlay(
@@ -287,6 +398,7 @@ class AutoCaptureEngine:
         mac_res: Optional[MaculaResult],
         geom_res: Optional[GeometricVerificationResult],
         focus_res: FocusClarityResult,
+        actionable_guidance: Optional[ActionableRetakeGuidance] = None,
     ) -> np.ndarray:
         """Render high-contrast, clinical augmented reality HUD overlay."""
         canvas = frame.copy()
@@ -409,7 +521,15 @@ class AutoCaptureEngine:
             cv2.rectangle(canvas, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), cue_color, -1)
         cv2.rectangle(canvas, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (180, 180, 180), 1)
 
-        # 5. Capture Flash Frame if capture was just triggered
+        # 5. Capture Flash Frame or Directional Retake Vector
+        if actionable_guidance is not None and not should_capture:
+            vx, vy = actionable_guidance.guidance_vector_px
+            if abs(vx) > 8 or abs(vy) > 8:
+                cx, cy = w // 2, h // 2
+                norm = max(1.0, float(np.hypot(vx, vy)))
+                tip = (int(cx + (vx / norm) * 48), int(cy + (vy / norm) * 48))
+                cv2.arrowedLine(canvas, (cx, cy), tip, (0, 180, 255), 3, tipLength=0.32, line_type=cv2.LINE_AA)
+
         if should_capture:
             # Draw green bounding border around entire frame
             cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (0, 255, 0), 6)

@@ -21,6 +21,10 @@ import os
 from pathlib import Path
 import random
 from typing import Any, Dict, List, Optional, Tuple, Union
+import matplotlib
+matplotlib.use("Agg")
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
@@ -65,6 +69,28 @@ class ReaderEvaluation:
     layer_clarity_score: int # 1 to 5 Likert scale
     observed_artifacts: List[str]
     reader_notes: str
+    reader_role: str = "Ophthalmologist"
+    reader_id: str = "clinician_anon"
+    trial_mode: str = "single"  # "single" or "side_by_side"
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class PairEvaluationRecord:
+    """Records a side-by-side blinded comparison rating by a visiting clinician."""
+    left_case_id: str
+    right_case_id: str
+    true_real_side: str        # "Left" or "Right"
+    chosen_real_side: str      # "Left" or "Right"
+    was_fooled: bool
+    left_realism_score: int    # 1..5
+    right_realism_score: int   # 1..5
+    reader_role: str = "Ophthalmologist"
+    reader_id: str = "clinician_anon"
+    reader_notes: str = ""
     timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
@@ -82,9 +108,17 @@ class ClinicalTuringTestSession:
         self.samples_dir = self.assets_dir / "samples"
         self.manifest_path = self.assets_dir / "turing_manifest.json"
         self.results_log_path = self.assets_dir / "reader_evaluations.json"
+        self.pair_log_path = self.assets_dir / "pair_evaluations.json"
+
+        repo_root = self.assets_dir.parent.parent
+        self.audit_dir = repo_root / "outputs" / "evaluation_reports"
+        self.audit_dir.mkdir(parents=True, exist_ok=True)
+        self.audit_flywheel_json = self.audit_dir / "turing_audit_flywheel.json"
+        self.audit_flywheel_csv = self.audit_dir / "turing_audit_flywheel.csv"
 
         self.cases: Dict[str, TuringCase] = {}
         self.evaluations: List[ReaderEvaluation] = []
+        self.pair_evaluations: List[PairEvaluationRecord] = []
 
         self._ensure_dataset_exists()
         self._load_cases()
@@ -115,6 +149,13 @@ class ClinicalTuringTestSession:
                 self.evaluations = [ReaderEvaluation(**r) for r in records]
             except Exception:
                 self.evaluations = []
+        if self.pair_log_path.exists():
+            try:
+                with open(self.pair_log_path, "r", encoding="utf-8") as f:
+                    pair_records = json.load(f)
+                self.pair_evaluations = [PairEvaluationRecord(**r) for r in pair_records]
+            except Exception:
+                self.pair_evaluations = []
 
     def get_case(self, case_id: str) -> Optional[TuringCase]:
         return self.cases.get(case_id)
@@ -145,6 +186,30 @@ class ClinicalTuringTestSession:
             "evaluated_so_far": len(self.evaluations),
         }
 
+    def get_blind_pair(self) -> Optional[Dict[str, Any]]:
+        """Retrieves a randomized side-by-side pair (1 Real OCT + 1 Synthetic OCT) without revealing labels."""
+        real_cases = [c for c in self.cases.values() if c.ground_truth == "Real OCT"]
+        synth_cases = [c for c in self.cases.values() if c.ground_truth == "Synthetic OCT"]
+        if not real_cases or not synth_cases:
+            return None
+
+        real_c = random.choice(real_cases)
+        synth_c = random.choice(synth_cases)
+        if random.random() < 0.5:
+            left_c, right_c = real_c, synth_c
+        else:
+            left_c, right_c = synth_c, real_c
+
+        return {
+            "left_case_id": left_c.case_id,
+            "left_image_path": str(self.samples_dir / left_c.image_filename),
+            "left_pathology": left_c.pathology,
+            "right_case_id": right_c.case_id,
+            "right_image_path": str(self.samples_dir / right_c.image_filename),
+            "right_pathology": right_c.pathology,
+            "total_pair_trials": len(self.pair_evaluations),
+        }
+
     def submit_evaluation(
         self,
         case_id: str,
@@ -154,10 +219,12 @@ class ClinicalTuringTestSession:
         layer_clarity_score: int = 4,
         observed_artifacts: Optional[List[str]] = None,
         reader_notes: str = "",
+        reader_role: str = "Ophthalmologist",
+        reader_id: str = "clinician_anon",
     ) -> Dict[str, Any]:
         """
         Evaluates the reader's decision, reveals ground truth, updates metrics,
-        and logs the trial.
+        and logs the trial into both reader logs and the audit telemetry flywheel.
         """
         if case_id not in self.cases:
             raise KeyError(f"Case ID '{case_id}' not found in active benchmark.")
@@ -178,10 +245,14 @@ class ClinicalTuringTestSession:
             layer_clarity_score=int(layer_clarity_score),
             observed_artifacts=observed_artifacts or [],
             reader_notes=reader_notes.strip(),
+            reader_role=reader_role,
+            reader_id=reader_id.strip() or "clinician_anon",
+            trial_mode="single",
         )
 
         self.evaluations.append(evaluation)
         self._save_evaluations()
+        self.export_audit_telemetry()
 
         # Formatting detailed clinical feedback
         if is_fooled:
@@ -290,20 +361,253 @@ class ClinicalTuringTestSession:
             "turing_verdict": turing_verdict,
         }
 
+    def submit_pair_evaluation(
+        self,
+        left_case_id: str,
+        right_case_id: str,
+        chosen_real_side: str,
+        left_realism_score: int = 4,
+        right_realism_score: int = 4,
+        reader_role: str = "Ophthalmologist",
+        reader_id: str = "clinician_anon",
+        reader_notes: str = "",
+    ) -> Dict[str, Any]:
+        """Scores a blinded side-by-side Real vs. Synthetic comparison and logs into audit flywheel."""
+        if left_case_id not in self.cases or right_case_id not in self.cases:
+            raise KeyError("Both left and right case IDs must exist in benchmark.")
+
+        left_c = self.cases[left_case_id]
+        right_c = self.cases[right_case_id]
+        true_real_side = "Left" if left_c.ground_truth == "Real OCT" else "Right"
+        chosen_norm = "Left" if "left" in chosen_real_side.lower() else "Right"
+        was_fooled = (chosen_norm != true_real_side)
+
+        rec = PairEvaluationRecord(
+            left_case_id=left_case_id,
+            right_case_id=right_case_id,
+            true_real_side=true_real_side,
+            chosen_real_side=chosen_norm,
+            was_fooled=was_fooled,
+            left_realism_score=int(left_realism_score),
+            right_realism_score=int(right_realism_score),
+            reader_role=reader_role,
+            reader_id=reader_id.strip() or "clinician_anon",
+            reader_notes=reader_notes.strip(),
+        )
+        self.pair_evaluations.append(rec)
+
+        # Also mirror both sides into single-case ReaderEvaluation flywheel for unified consensus
+        left_choice = "Real OCT" if chosen_norm == "Left" else "Synthetic OCT"
+        right_choice = "Real OCT" if chosen_norm == "Right" else "Synthetic OCT"
+        for c_obj, ch, r_score in [(left_c, left_choice, left_realism_score), (right_c, right_choice, right_realism_score)]:
+            is_corr = (ch == c_obj.ground_truth)
+            is_f = (c_obj.ground_truth == "Synthetic OCT" and ch == "Real OCT")
+            self.evaluations.append(
+                ReaderEvaluation(
+                    case_id=c_obj.case_id,
+                    reader_choice=ch,
+                    ground_truth=c_obj.ground_truth,
+                    is_correct=is_corr,
+                    is_fooled=is_f,
+                    confidence_pct=80.0,
+                    realism_score=int(r_score),
+                    layer_clarity_score=int(r_score),
+                    observed_artifacts=[],
+                    reader_notes=reader_notes.strip(),
+                    reader_role=reader_role,
+                    reader_id=reader_id.strip() or "clinician_anon",
+                    trial_mode="side_by_side",
+                )
+            )
+
+        self._save_evaluations()
+        flywheel = self.export_audit_telemetry()
+
+        return {
+            "true_real_side": true_real_side,
+            "chosen_real_side": chosen_norm,
+            "was_fooled": was_fooled,
+            "left_ground_truth": left_c.ground_truth,
+            "right_ground_truth": right_c.ground_truth,
+            "left_realism_score": int(left_realism_score),
+            "right_realism_score": int(right_realism_score),
+            "session_metrics": self.get_summary_metrics(),
+            "flywheel_summary": flywheel,
+        }
+
+    def compute_consensus_metrics(self) -> Dict[str, Any]:
+        """Computes per-case inter-rater consensus, pathology breakdown, and artifact frequency."""
+        per_case: Dict[str, Dict[str, Any]] = {}
+        artifact_counts: Dict[str, int] = {}
+        role_stats: Dict[str, Dict[str, Any]] = {}
+
+        for ev in self.evaluations:
+            entry = per_case.setdefault(
+                ev.case_id,
+                {"real_votes": 0, "synthetic_votes": 0, "realism_scores": [], "ground_truth": ev.ground_truth},
+            )
+            if ev.reader_choice == "Real OCT":
+                entry["real_votes"] += 1
+            else:
+                entry["synthetic_votes"] += 1
+            entry["realism_scores"].append(ev.realism_score)
+
+            for art in ev.observed_artifacts:
+                if art and "None" not in art:
+                    artifact_counts[art] = artifact_counts.get(art, 0) + 1
+
+            r_entry = role_stats.setdefault(ev.reader_role, {"total": 0, "correct": 0, "synth_total": 0, "synth_fooled": 0})
+            r_entry["total"] += 1
+            if ev.is_correct:
+                r_entry["correct"] += 1
+            if ev.ground_truth == "Synthetic OCT":
+                r_entry["synth_total"] += 1
+                if ev.is_fooled:
+                    r_entry["synth_fooled"] += 1
+
+        consensus_agreements: List[float] = []
+        per_case_summary: Dict[str, Any] = {}
+        for cid, info in per_case.items():
+            tot = info["real_votes"] + info["synthetic_votes"]
+            maj = max(info["real_votes"], info["synthetic_votes"])
+            agree = (maj / tot * 100.0) if tot > 0 else 0.0
+            if tot >= 2:
+                consensus_agreements.append(agree)
+            consensus_label = "Real OCT" if info["real_votes"] >= info["synthetic_votes"] else "Synthetic OCT"
+            per_case_summary[cid] = {
+                "ground_truth": info["ground_truth"],
+                "consensus_label": consensus_label,
+                "votes": tot,
+                "agreement_pct": round(agree, 1),
+                "mean_realism": round(float(np.mean(info["realism_scores"])), 2),
+            }
+
+        role_breakdown = {
+            role: {
+                "total_trials": st["total"],
+                "accuracy_pct": round(st["correct"] / max(1, st["total"]) * 100.0, 1),
+                "fooling_rate_pct": round(st["synth_fooled"] / max(1, st["synth_total"]) * 100.0, 1) if st["synth_total"] else 0.0,
+            }
+            for role, st in role_stats.items()
+        }
+
+        mean_consensus_pct = round(float(np.mean(consensus_agreements)), 1) if consensus_agreements else 0.0
+        pair_fooled = sum(1 for p in self.pair_evaluations if p.was_fooled)
+        pair_fooling_pct = round(pair_fooled / len(self.pair_evaluations) * 100.0, 1) if self.pair_evaluations else 0.0
+
+        return {
+            "inter_rater_consensus_pct": mean_consensus_pct,
+            "multi_reader_cases": len(consensus_agreements),
+            "side_by_side_pair_trials": len(self.pair_evaluations),
+            "side_by_side_fooling_rate_pct": pair_fooling_pct,
+            "artifact_frequency": dict(sorted(artifact_counts.items(), key=lambda kv: kv[1], reverse=True)),
+            "role_breakdown": role_breakdown,
+            "per_case_consensus": per_case_summary,
+        }
+
+    def export_audit_telemetry(self) -> Dict[str, Any]:
+        """Persists active Turing feedback flywheel telemetry to outputs/evaluation_reports/."""
+        summary = self.get_summary_metrics()
+        consensus = self.compute_consensus_metrics()
+        payload = {
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "regulatory_framework": "CDSCO MDR 2017 Rule 51",
+            "session_metrics": summary,
+            "consensus_flywheel": consensus,
+        }
+        try:
+            with open(self.audit_flywheel_json, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+
+            with open(self.audit_flywheel_csv, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    "timestamp", "trial_mode", "reader_role", "reader_id", "case_id",
+                    "ground_truth", "reader_choice", "is_correct", "is_fooled",
+                    "realism_score", "layer_clarity_score", "confidence_pct", "observed_artifacts",
+                ])
+                for ev in self.evaluations:
+                    writer.writerow([
+                        ev.timestamp, ev.trial_mode, ev.reader_role, ev.reader_id, ev.case_id,
+                        ev.ground_truth, ev.reader_choice, ev.is_correct, ev.is_fooled,
+                        ev.realism_score, ev.layer_clarity_score, ev.confidence_pct,
+                        ";".join(ev.observed_artifacts),
+                    ])
+        except Exception as e:
+            print(f"[Warning] Turing audit flywheel export error: {e}")
+
+        return payload
+
+    def render_flywheel_chart(self) -> np.ndarray:
+        """Renders a dark-theme Matplotlib telemetry chart for the Turing feedback loop."""
+        summary = self.get_summary_metrics()
+        consensus = self.compute_consensus_metrics()
+
+        plt.style.use("dark_background")
+        fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.8), dpi=120)
+        fig.patch.set_facecolor("#0B0D10")
+
+        # Panel 1: Fidelity Gauges
+        ax1 = axes[0]
+        ax1.set_facecolor("#12151A")
+        metrics_labels = ["Reader Acc (%)", "Fooling Rate (%)", "Pair Fooling (%)", "Consensus (%)"]
+        metrics_vals = [
+            summary.get("reader_accuracy_pct", 0.0),
+            summary.get("turing_fooling_rate_pct", 0.0),
+            consensus.get("side_by_side_fooling_rate_pct", 0.0),
+            consensus.get("inter_rater_consensus_pct", 0.0),
+        ]
+        bar_cols = ["#38BDF8", "#2DD4BF", "#F59E0B", "#A78BFA"]
+        ax1.bar(metrics_labels, metrics_vals, color=bar_cols, width=0.52)
+        ax1.axhline(50.0, color="#10B981", linestyle="--", linewidth=1.2, label="50% Chance Indistinguishability")
+        ax1.set_ylim(0, 105)
+        ax1.set_title("Turing Fidelity & Consensus Telemetry", fontsize=10, fontweight="bold", color="#E6E9EE")
+        ax1.tick_params(axis="x", labelsize=8)
+        ax1.legend(loc="upper right", fontsize=7.5)
+        for i, v in enumerate(metrics_vals):
+            ax1.text(i, v + 2.5, f"{v:.1f}%", ha="center", fontsize=8, color="#E6E9EE")
+
+        # Panel 2: Mean Realism (Real vs Synthetic) & Artifacts
+        ax2 = axes[1]
+        ax2.set_facecolor("#12151A")
+        real_scores = [e.realism_score for e in self.evaluations if e.ground_truth == "Real OCT"]
+        synth_scores = [e.realism_score for e in self.evaluations if e.ground_truth == "Synthetic OCT"]
+        mean_real = float(np.mean(real_scores)) if real_scores else 0.0
+        mean_synth = float(np.mean(synth_scores)) if synth_scores else 0.0
+        ax2.barh(["Real In-Vivo OCT", "Synthetic LVDM OCT"], [mean_real, mean_synth], color=["#38BDF8", "#2DD4BF"], height=0.45)
+        ax2.set_xlim(0, 5.4)
+        ax2.set_xlabel("Mean Anatomical Realism Score (1–5)", fontsize=8.5, color="#8B93A1")
+        ax2.set_title("Realism Calibration (Real vs. Synthetic)", fontsize=10, fontweight="bold", color="#E6E9EE")
+        ax2.text(mean_real + 0.1, 0, f"{mean_real:.2f}/5", va="center", fontsize=8.5, color="#E6E9EE")
+        ax2.text(mean_synth + 0.1, 1, f"{mean_synth:.2f}/5", va="center", fontsize=8.5, color="#E6E9EE")
+
+        plt.tight_layout(pad=1.4)
+        canvas = FigureCanvasAgg(fig)
+        canvas.draw()
+        buf = np.asarray(canvas.buffer_rgba())
+        img_rgb = buf[:, :, :3].copy()
+        plt.close(fig)
+        return img_rgb
+
     def reset_session(self) -> None:
         """Clears the evaluation session logs."""
         self.evaluations = []
-        if self.results_log_path.exists():
-            try:
-                self.results_log_path.unlink()
-            except Exception:
-                pass
+        self.pair_evaluations = []
+        for p in (self.results_log_path, self.pair_log_path):
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
 
     def _save_evaluations(self) -> None:
         """Persists evaluation records to JSON."""
         data = [e.to_dict() for e in self.evaluations]
         with open(self.results_log_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        pair_data = [p.to_dict() for p in self.pair_evaluations]
+        with open(self.pair_log_path, "w", encoding="utf-8") as f:
+            json.dump(pair_data, f, indent=2)
 
     def generate_demo_benchmark_dataset(self, num_pairs: int = 6) -> None:
         """

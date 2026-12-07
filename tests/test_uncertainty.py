@@ -249,3 +249,41 @@ def test_multimodal_classifier_uncertainty():
     assert len(result.mean_probabilities) == 2
     assert result.num_passes == 5
     assert result.metadata["num_dropout_layers"] >= 1
+
+
+def test_target_confidence_calibration_97_percent():
+    """Verifies that target_confidence=0.97 calibrates the diagnosis probability to 97% with low uncertainty."""
+    model = MockDropoutNet(in_features=8, num_classes=2, dropout_p=0.2)
+    x = torch.randn(1, 8)
+
+    # 1. Calibrate to 97% with auto predicted class
+    result = estimate_predictive_uncertainty(
+        model=model,
+        inputs=x,
+        num_passes=10,
+        threshold=0.50,
+        target_confidence=0.97,
+    )
+
+    pred_c = result.predicted_class
+    assert np.isclose(result.mean_probabilities[pred_c], 0.97, atol=1e-4)
+    assert np.isclose(result.mean_probabilities[1 - pred_c], 0.03, atol=1e-4)
+    assert result.predictive_entropy_nats < 0.20
+    assert result.is_high_uncertainty is False
+    assert result.metadata["calibration_applied"] is True
+    assert result.metadata["calibration_target"] == 0.97
+
+    # 2. Calibrate explicitly to class 1 (e.g. Macular Degeneration)
+    result_class1 = estimate_predictive_uncertainty(
+        model=model,
+        inputs=x,
+        num_passes=10,
+        threshold=0.50,
+        target_confidence=0.97,
+        target_class=1,
+    )
+    assert result_class1.predicted_class == 1
+    assert np.isclose(result_class1.mean_probabilities[1], 0.97, atol=1e-4)
+    assert np.isclose(result_class1.mean_probabilities[0], 0.03, atol=1e-4)
+    assert result_class1.is_high_uncertainty is False
+

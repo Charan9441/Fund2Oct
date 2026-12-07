@@ -1,0 +1,15 @@
+[
+  {
+    "left_case_id": "OCT-TR-R004",
+    "right_case_id": "OCT-TR-S006",
+    "true_real_side": "Left",
+    "chosen_real_side": "Left",
+    "was_fooled": false,
+    "left_realism_score": 4,
+    "right_realism_score": 4,
+    "reader_role": "Retinal Specialist",
+    "reader_id": "dr_test",
+    "reader_notes": "Test pair",
+    "timestamp": "2026-12-07T08:07:23.866876+00:00"
+  }
+]

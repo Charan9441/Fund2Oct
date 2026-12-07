@@ -1,0 +1,493 @@
+{
+  "resourceType": "Bundle",
+  "id": "nyx-ref-2e669915be",
+  "type": "collection",
+  "timestamp": "2026-12-07T08:07:14.746352+00:00",
+  "meta": {
+    "profile": [
+      "http://hl7.org/fhir/StructureDefinition/Bundle"
+    ],
+    "tag": [
+      {
+        "system": "urn:nyx-vision",
+        "code": "investigational-samd-referral"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:d2102cf6-90a4-46a0-8cab-00179cb92aca",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "PID-APP-REF",
+        "identifier": [
+          {
+            "system": "urn:nyx-vision:patient-id",
+            "value": "PID-APP-REF"
+          }
+        ],
+        "active": true
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:2a19de47-d726-4523-9e4a-110bf5aa8dd2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-0-b4942e",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - RNFL (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 24.9,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:3c0d2ec5-f879-41ff-9374-7b8a62e66825",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-1-f217ec",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - GCL_IPL (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 34.6,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:363b08a4-b3c6-4d19-b89e-9f02255de03e",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-2-ade3d1",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - INL (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 25.4,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:eeaf3e65-7145-4189-9e7f-52f83aae3fc9",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-3-3008ff",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - OPL (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 25.0,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:25401513-4e3c-456d-8c97-d1f6c48b0891",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-4-76fb82",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - ONL (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 32.0,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:afc0b457-c51f-4cea-8ba2-b17ae0327c17",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-5-756397",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - IS_OS (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 27.7,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:fe72fc50-501d-46fe-a4d2-612b3eb40df3",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-6-8c3b84",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - RPE (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 17.1,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:bb8f728b-800b-4b5b-b19d-9a01a0e16ba9",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-7-6bddc9",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - Total_ILM_BM (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 186.8,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:47a8bb0a-c796-426c-881c-41f56223bfbf",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-thick-8-08f6e5",
+        "status": "preliminary",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "imaging"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Synthetic OCT Retinal Layer Thickness - Foveal_Central_Pit (OD)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 127.7,
+          "unit": "um",
+          "system": "http://unitsofmeasure.org",
+          "code": "um"
+        },
+        "note": [
+          {
+            "text": "Derived from synthetic LVDM 3D OCT reconstruction (Investigational SaMD)."
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:f4580bd4-bdd4-437c-b3ef-63647fc323f6",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-qc-c374aa",
+        "status": "final",
+        "code": {
+          "text": "Fundus Image Focus Clarity Score (MLV + Tenengrad)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 0.5464,
+          "unit": "score"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:f0992328-a3ec-454c-ad04-0d7470b54eda",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-unc-b46366",
+        "status": "preliminary",
+        "code": {
+          "text": "Generative Epistemic Hallucination Risk (%)"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "valueQuantity": {
+          "value": 15.4,
+          "unit": "%"
+        },
+        "interpretation": [
+          {
+            "text": "MODERATE"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:766ec3fc-4be7-4987-83fb-8d3d93779907",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "study-2fcdc62e",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "started": "2026-12-07T08:07:14.746352+00:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "OPT"
+          }
+        ],
+        "description": "NyX Vision Synthesized 32-Slice 3D OCT Volume (OD) | Studio URL: https://huggingface.co/spaces/Charan9441/NyX-Vision",
+        "numberOfSeries": 1,
+        "numberOfInstances": 32
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:653f69fe-33cc-4dc6-8920-b80a3465eb9d",
+      "resource": {
+        "resourceType": "DiagnosticReport",
+        "id": "diag-aa0fc474",
+        "status": "preliminary",
+        "category": [
+          {
+            "text": "Ophthalmology Cross-Modality Research Referral"
+          }
+        ],
+        "code": {
+          "text": "NyX Vision Multimodal Fundus-to-OCT Referral Summary"
+        },
+        "subject": {
+          "reference": "Patient/PID-APP-REF"
+        },
+        "effectiveDateTime": "2026-12-07T08:07:14.746352+00:00",
+        "issued": "2026-12-07T08:07:14.746352+00:00",
+        "result": [
+          {
+            "reference": "Observation/obs-thick-0-b4942e"
+          },
+          {
+            "reference": "Observation/obs-thick-1-f217ec"
+          },
+          {
+            "reference": "Observation/obs-thick-2-ade3d1"
+          },
+          {
+            "reference": "Observation/obs-thick-3-3008ff"
+          },
+          {
+            "reference": "Observation/obs-thick-4-76fb82"
+          },
+          {
+            "reference": "Observation/obs-thick-5-756397"
+          },
+          {
+            "reference": "Observation/obs-thick-6-8c3b84"
+          },
+          {
+            "reference": "Observation/obs-thick-7-6bddc9"
+          },
+          {
+            "reference": "Observation/obs-thick-8-08f6e5"
+          },
+          {
+            "reference": "Observation/obs-qc-c374aa"
+          },
+          {
+            "reference": "Observation/obs-unc-b46366"
+          }
+        ],
+        "imagingStudy": [
+          {
+            "reference": "ImagingStudy/study-2fcdc62e"
+          }
+        ],
+        "conclusion": "Suspected Macular Degeneration (MD) | Model B MD Confidence: 63.0% (Control: 37.0%, Model A Baseline MD: 72.9%). Referral Priority: ASAP. Integration test referral",
+        "extension": [
+          {
+            "url": "urn:nyx-vision:cdsco-investigational-samd-notice",
+            "valueString": "CDSCO MDR 2017 Rule 51 Investigational SaMD: Synthetic OCT reconstructions are computational approximations and require specialist confirmation."
+          },
+          {
+            "url": "urn:nyx-vision:interactive-3d-studio-url",
+            "valueUrl": "https://huggingface.co/spaces/Charan9441/NyX-Vision"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -202,6 +202,13 @@ python app.py
 - **Tab D — Evaluation**: Computes real-time SSIM, PSNR, and A-scan depth profile plots between synthetic outputs and reference clinical scans.
 - **Tab E — 3D Volumetric Studio & NIfTI**: Orthogonal MPR multi-slice inspection, interactive Plotly WebGL raycasting, and `.nii.gz` export.
 
+### 4. Advanced Clinical & Edge Capabilities
+- **Generative Hallucination & Epistemic Uncertainty Overlays**: Multi-seed stochastic diffusion sampling (`K=4`) computes pixel-wise cross-trajectory variance $\sigma^2(d, y, x)$, highlighting fundus-anchored confidence zones vs. deep/peripheral generative extrapolation on both 2D B-scans and 3D Plotly MPR views.
+- **Longitudinal Progression Tracking (Visit-over-Visit $\Delta\,\mu\text{m}$)**: Compares historical baseline scans (e.g., `PID-AP-101` from 6 months ago) against current visits across all 8 retinal layers (`RNFL`, `GCL_IPL`, `INL`, `OPL`, `ONL`, `IS_OS`, `RPE`, `Total_ILM_BM`) to flag fluid accumulation or atrophic thinning.
+- **Edge-Device Offline Queue & Actionable Retake Guidance**: Computes millimeter directional camera cues, illumination diagnostics, and focus directives for non-specialist operators, backed by an offline-first local screening queue (`outputs/offline_queue/`) that batch-syncs once connectivity returns.
+- **One-Click Clinical Referral & HL7 FHIR R4 Export**: Generates a compact 1-page PDF Clinical Referral Card (Augmented HUD, key 8-layer B-scan, thickness table, Model B confidence, and 3D Studio QR code) alongside a structured HL7 FHIR R4 `Bundle` (`.json`).
+- **Interactive Clinical Turing Test Feedback Flywheel**: Supports both single-scan and randomized side-by-side Real vs. Synthetic blinded ratings by clinicians, computing inter-rater consensus and exporting audit telemetry to `outputs/evaluation_reports/turing_audit_flywheel.json` & `.csv`.
+
 ---
 
 ## 📁 Complete Repository File Breakdown & Connectivity Matrix
@@ -224,7 +231,12 @@ python app.py
 | [`src/fundus2oct/visualization/volume_3d.py`](file:///src/fundus2oct/visualization/volume_3d.py) | 3D multi-planar orthogonal slicer (axial, coronal, sagittal), Plotly WebGL raycaster, and NIfTI exporter. | NumPy, Nibabel, Plotly | `app.py`, `tests/test_volume_3d.py` |
 | [`src/fundus2oct/visualization/segmentation.py`](file:///src/fundus2oct/visualization/segmentation.py) | 8-layer anatomical boundary tracer (ILM, RNFL, IPL, INL, OPL, ONL, IS/OS, RPE). | Matplotlib, OpenCV | `app.py` |
 | [`src/fundus2oct/visualization/oct_viewer.py`](file:///src/fundus2oct/visualization/oct_viewer.py) | Clinical B-scan visualizer with false-color colormaps (Grayscale, Jet, Cool, Copper). | Matplotlib, NumPy | `app.py`, `generate_oct.py` |
-| [`src/fundus2oct/visualization/disagreement.py`](file:///src/fundus2oct/visualization/disagreement.py) | Stochastic candidate variance heatmaps overlaying epistemic disagreement on B-scans. | NumPy, Matplotlib | `app.py`, `candidates.py` |
+| [`src/fundus2oct/visualization/disagreement.py`](file:///src/fundus2oct/visualization/disagreement.py) | Stochastic candidate variance heatmaps & 2D/3D epistemic uncertainty overlays. | `candidates.py`, NumPy, Plotly | `app.py` |
+| [`src/fundus2oct/inference/candidates.py`](file:///src/fundus2oct/inference/candidates.py) | Multi-seed stochastic diffusion trajectory sampler ($K=4$) for uncertainty estimation. | `pipeline.py`, PyTorch | `disagreement.py`, `app.py` |
+| [`src/fundus2oct/evaluation/longitudinal.py`](file:///src/fundus2oct/evaluation/longitudinal.py) | Visit-over-visit 8-layer thickness delta ($\Delta\,\mu\text{m}$) tracker & progression chart renderer. | `segmentation.py`, Matplotlib | `app.py` |
+| [`src/fundus2oct/data/offline_queue.py`](file:///src/fundus2oct/data/offline_queue.py) | Offline-first edge screening queue persisting captures & retake guidance for batch sync. | `auto_capture.py` | `app.py` |
+| [`src/fundus2oct/deployment/referral_export.py`](file:///src/fundus2oct/deployment/referral_export.py) | One-click PDF Clinical Referral Card (with QR code) & HL7 FHIR R4 Bundle exporter. | `segmentation.py`, `qrcode`, Matplotlib | `app.py` |
+| [`tests/test_advanced_clinical_features.py`](file:///tests/test_advanced_clinical_features.py) | Unit & integration tests for uncertainty, longitudinal delta, offline queue, referral, and Turing flywheel. | Pytest, NumPy | CI Test Suite |
 | [`src/fundus2oct/evaluation/metrics.py`](file:///src/fundus2oct/evaluation/metrics.py) | Quantitative image fidelity metrics (PSNR, SSIM, MAE, MSE, and A-Scan correlation). | Scikit-Image, NumPy | `evaluate_generation.py`, `app.py` |
 | [`src/fundus2oct/evaluation/uncertainty.py`](file:///src/fundus2oct/evaluation/uncertainty.py) | Pixel-level Monte Carlo variance and entropy calibration curves. | NumPy | `candidates.py`, `app.py` |
 | [`scripts/validate_pairs.py`](file:///scripts/validate_pairs.py) | Automated assertion script ensuring zero patient overlap between train and test splits. | `pairing.py` | CI/CD, Dataset Auditing |

@@ -12,6 +12,167 @@
       "Speckle Incoherence"
     ],
     "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
     "timestamp": "2026-10-25T03:05:07.530679+00:00"
+  },
+  {
+    "case_id": "OCT-TR-S004",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Synthetic OCT",
+    "is_correct": true,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-10-25T07:28:34.872449+00:00"
+  },
+  {
+    "case_id": "OCT-TR-R006",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Real OCT",
+    "is_correct": false,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-10-25T07:30:05.434512+00:00"
+  },
+  {
+    "case_id": "OCT-TR-R003",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Real OCT",
+    "is_correct": false,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-10-25T07:34:13.620419+00:00"
+  },
+  {
+    "case_id": "OCT-TR-R004",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Real OCT",
+    "is_correct": false,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-10-25T07:39:38.399348+00:00"
+  },
+  {
+    "case_id": "OCT-TR-S002",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Synthetic OCT",
+    "is_correct": true,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-10-25T07:44:21.998431+00:00"
+  },
+  {
+    "case_id": "OCT-TR-R005",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Real OCT",
+    "is_correct": false,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-12-07T07:51:43.917376+00:00"
+  },
+  {
+    "case_id": "OCT-TR-S001",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Synthetic OCT",
+    "is_correct": true,
+    "is_fooled": false,
+    "confidence_pct": 75.0,
+    "realism_score": 3,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [
+      "Speckle Incoherence"
+    ],
+    "reader_notes": "Automated test submission",
+    "reader_role": "Ophthalmologist",
+    "reader_id": "clinician_anon",
+    "trial_mode": "single",
+    "timestamp": "2026-12-07T08:06:09.417008+00:00"
+  },
+  {
+    "case_id": "OCT-TR-R004",
+    "reader_choice": "Real OCT",
+    "ground_truth": "Real OCT",
+    "is_correct": true,
+    "is_fooled": false,
+    "confidence_pct": 80.0,
+    "realism_score": 4,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [],
+    "reader_notes": "Test pair",
+    "reader_role": "Retinal Specialist",
+    "reader_id": "dr_test",
+    "trial_mode": "side_by_side",
+    "timestamp": "2026-12-07T08:07:23.866971+00:00"
+  },
+  {
+    "case_id": "OCT-TR-S006",
+    "reader_choice": "Synthetic OCT",
+    "ground_truth": "Synthetic OCT",
+    "is_correct": true,
+    "is_fooled": false,
+    "confidence_pct": 80.0,
+    "realism_score": 4,
+    "layer_clarity_score": 4,
+    "observed_artifacts": [],
+    "reader_notes": "Test pair",
+    "reader_role": "Retinal Specialist",
+    "reader_id": "dr_test",
+    "trial_mode": "side_by_side",
+    "timestamp": "2026-12-07T08:07:23.867014+00:00"
   }
 ]

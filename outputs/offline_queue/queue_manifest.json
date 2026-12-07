@@ -1,0 +1,15 @@
+[
+  {
+    "queue_id": "EDGE-191DD1B2",
+    "patient_id": "PID-APP-Q1",
+    "eye": "OD",
+    "captured_at": "2026-12-07T08:07:14.276076+00:00",
+    "image_path": "C:\\Users\\racha\\OneDrive\\Desktop\\Fund2Oct\\Func2Oct\\outputs\\offline_queue\\captures\\EDGE-191DD1B2_PID-APP-Q1.png",
+    "qc_status": "PASS",
+    "clarity_score": 0.547,
+    "retake_guidance": "Increase illumination (+20% lamp intensity) or widen pupil alignment",
+    "sync_status": "SYNCED",
+    "synced_at": "2026-12-07T08:07:14.368914+00:00",
+    "notes": ""
+  }
+]

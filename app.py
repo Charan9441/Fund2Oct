@@ -106,6 +106,23 @@ from fundus2oct.models.classifier_multimodal import (
     build_multimodal_classifier,
 )
 from fundus2oct.models.pipeline import Fundus2OCTPipeline, get_generative_pipeline
+from fundus2oct.inference.candidates import (
+    generate_stochastic_candidates,
+    build_perturbation_candidates_from_volume,
+)
+from fundus2oct.visualization.disagreement import (
+    EpistemicUncertaintyMap,
+    compute_epistemic_uncertainty_map,
+    overlay_uncertainty_on_bscan,
+    create_uncertainty_3d_figure,
+)
+from fundus2oct.evaluation.longitudinal import (
+    LongitudinalPatientStore,
+    compute_longitudinal_delta,
+    format_longitudinal_html,
+)
+from fundus2oct.data.offline_queue import OfflineScreeningQueue
+from fundus2oct.deployment.referral_export import export_clinical_referral_package
 from generate_oct import synthesize_realistic_3d_oct_volume, save_nifti_volume
 
 # Import Clinical Turing Test Benchmark Session
@@ -181,6 +198,25 @@ _global_auto_capture_engine = AutoCaptureEngine(
 )
 _last_auto_captured_frame: Optional[np.ndarray] = None
 _last_synthesized_volume: Optional[np.ndarray] = None
+_last_uncertainty_map: Optional[EpistemicUncertaintyMap] = None
+_last_hud_image: Optional[np.ndarray] = None
+_last_pred_telemetry: Dict[str, Any] = {}
+_global_longitudinal_store: Optional[LongitudinalPatientStore] = None
+_global_offline_queue: Optional[OfflineScreeningQueue] = None
+
+
+def get_longitudinal_store() -> LongitudinalPatientStore:
+    global _global_longitudinal_store
+    if _global_longitudinal_store is None:
+        _global_longitudinal_store = LongitudinalPatientStore()
+    return _global_longitudinal_store
+
+
+def get_offline_queue() -> OfflineScreeningQueue:
+    global _global_offline_queue
+    if _global_offline_queue is None:
+        _global_offline_queue = OfflineScreeningQueue()
+    return _global_offline_queue
 
 
 def get_or_synthesize_volume(
@@ -1096,9 +1132,18 @@ def process_auto_capture_stream(
     dist_dd = decision.metrics.get("distance_dd", 0.0)
     ang_dev = decision.metrics.get("angle_deviation_deg", 0.0)
 
+    ag = decision.actionable_guidance
+    retake_block = ""
+    if ag is not None:
+        sec_lines = "".join(f"\n- {s}" for s in ag.secondary_instructions)
+        retake_block = (
+            f"\n> **Actionable Retake Guidance ({ag.illumination_status}):** {ag.primary_instruction}"
+            f"{sec_lines}\n"
+        )
+
     feedback_markdown = f"""### {action_text}
 > **Operator Directive:** **{decision.feedback_message}**
-
+{retake_block}
 | Quality Criterion | Measured Value | Threshold / Standard | Evaluation |
 | :--- | :--- | :--- | :--- |
 | **Focus Clarity** | `{clarity*100:.1f}%` (MLV: `{mlv:.1f}`, Tenengrad: `{ten:.3f}`) | ≥ {focus_thresh*100:.0f}% | {'🟢 PASS' if decision.is_focus_valid else '🔴 BLURRED'} |
@@ -1190,6 +1235,8 @@ def inspect_fundus_quality(
         "macula_confidence": round(mac.confidence, 3) if mac else 0.0,
     }
 
+    global _last_hud_image
+    _last_hud_image = annotated.copy() if annotated is not None else None
     return annotated, html_card, telemetry
 
 
@@ -1320,6 +1367,7 @@ def run_full_pipeline(
     else:
         class_hint = "CONTROL"
 
+    global _last_uncertainty_map, _last_synthesized_volume, _last_pred_telemetry
     # Complete Generative Pipeline: EyeFound Encoder -> Conditional LVDM Latent Diffusion -> OCT VAE Decoder
     pipeline = get_generative_pipeline()
     vol_3d = pipeline.synthesize_3d_volume(
@@ -1329,6 +1377,8 @@ def run_full_pipeline(
         macula_dist_dd=2.7,
         seed=42,
     )
+    _last_synthesized_volume = vol_3d
+    _last_uncertainty_map = None
 
     nii_path = _OUTPUT_DIR / "synthetic_oct_volume_3d.nii.gz"
     try:
@@ -1432,6 +1482,7 @@ def run_full_pipeline(
         "fundus_fusion_weight": fundus_wt,
         "qc": qc_telemetry,
     }
+    _last_pred_telemetry = pred_telemetry
 
     return (
         hud_img,
@@ -1445,6 +1496,41 @@ def run_full_pipeline(
         pred_html,
         pred_telemetry,
     )
+
+
+def get_or_compute_uncertainty_map(
+    volume_3d: Optional[np.ndarray] = None,
+    fundus_img: Optional[Image.Image] = None,
+    disease_scenario: str = "Auto-Detect / Unknown",
+    num_candidates: int = 4,
+    force_recompute: bool = False,
+) -> EpistemicUncertaintyMap:
+    """Computes or retrieves cached 3D generative epistemic uncertainty map."""
+    global _last_uncertainty_map
+    vol = get_or_synthesize_volume(volume_3d)
+    if (
+        not force_recompute
+        and _last_uncertainty_map is not None
+        and _last_uncertainty_map.normalized_uncertainty.shape == vol.shape
+    ):
+        return _last_uncertainty_map
+
+    if force_recompute and fundus_img is not None:
+        class_hint = "MD" if "Macular Degeneration" in str(disease_scenario) else "CONTROL"
+        pipeline = get_generative_pipeline()
+        cand_res = generate_stochastic_candidates(
+            pipeline=pipeline,
+            fundus=fundus_img,
+            num_candidates=num_candidates,
+            class_hint=class_hint,
+            num_slices=len(vol),
+        )
+        cands = cand_res.candidates
+    else:
+        cands = build_perturbation_candidates_from_volume(vol, num_candidates=num_candidates)
+
+    _last_uncertainty_map = compute_epistemic_uncertainty_map(cands, fundus_anchored_prior=True)
+    return _last_uncertainty_map
 
 
 def render_slice_view(
@@ -1556,6 +1642,42 @@ def render_slice_view(
             </div>
         </div>
         """
+    elif viz_mode == "Epistemic Uncertainty & Hallucination Risk":
+        unc_map = get_or_compute_uncertainty_map(vol)
+        unc_slice = unc_map.normalized_uncertainty[slice_idx]
+        display_img = overlay_uncertainty_on_bscan(
+            slice_bscan,
+            unc_slice,
+            alpha=0.50,
+            risk_threshold=unc_map.risk_threshold,
+            show_legend=True,
+        )
+        pill_cls = "pill-fail" if unc_map.risk_level == "HIGH" else ("pill-warn" if unc_map.risk_level == "MODERATE" else "pill-pass")
+        thickness_card = f"""
+        <div class="card-telemetry" style="border-left: 4px solid #f59e0b;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <span style="font-weight: 700; font-size: 1.0rem; color: #f8fafc;">
+                    Epistemic Uncertainty &amp; Hallucination Risk (Slice #{slice_idx:02d})
+                </span>
+                <span class="status-pill {pill_cls}">Risk: {unc_map.risk_level}</span>
+            </div>
+            <div style="font-size: 0.86rem; color: #cbd5e1; margin-bottom: 8px;">
+                Cross-trajectory variance across <b>{unc_map.num_candidates} stochastic diffusion samples</b>. Blue/Teal indicates high confidence anchored by visible fundus landmarks; Amber/Red highlights deep/peripheral generative extrapolation.
+            </div>
+            <div class="metrics-grid">
+                <div class="metric-item">
+                    <div class="metric-label">Anchored Confidence</div>
+                    <div class="metric-value">{unc_map.anchored_confidence_pct:.1f}%</div>
+                    <div class="metric-sub">Landmark-Supported</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Extrapolation Risk Area</div>
+                    <div class="metric-value">{unc_map.hallucination_risk_pct:.1f}%</div>
+                    <div class="metric-sub">Mean &sigma;: {unc_map.mean_uncertainty:.3f}</div>
+                </div>
+            </div>
+        </div>
+        """
     else:
         display_img = seg_res.overlay_image if seg_res.overlay_image is not None else cv2.cvtColor(slice_bscan, cv2.COLOR_GRAY2RGB)
 
@@ -1573,6 +1695,16 @@ def render_3d_volume_view(
 ) -> go.Figure:
     """Renders interactive 3D WebGL volume figure."""
     vol = get_or_synthesize_volume(volume_3d)
+    if "Uncertainty" in str(mode_3d):
+        unc_map = get_or_compute_uncertainty_map(vol)
+        return create_uncertainty_3d_figure(
+            volume=vol,
+            uncertainty_volume=unc_map.normalized_uncertainty,
+            slice_y=int(slice_y),
+            slice_x=int(slice_x),
+            slice_z=int(slice_z),
+            depth_scale=float(depth_scale),
+        )
     return create_interactive_3d_volume(
         volume=vol,
         mode=mode_3d,
@@ -1780,6 +1912,8 @@ def submit_turing_evaluation(
     layer_clarity_score: int,
     observed_artifacts: List[str],
     reader_notes: str,
+    reader_role: str = "Ophthalmologist",
+    reader_id: str = "clinician_anon",
 ) -> Tuple[str, str, str, Dict[str, Any]]:
     """Evaluates reader submission, reveals ground truth, and computes live Turing metrics."""
     global _global_turing_session
@@ -1795,6 +1929,8 @@ def submit_turing_evaluation(
             layer_clarity_score=int(layer_clarity_score),
             observed_artifacts=observed_artifacts,
             reader_notes=reader_notes,
+            reader_role=reader_role,
+            reader_id=reader_id,
         )
     except Exception as e:
         return f"⚠️ Evaluation error: {str(e)}", "", "", {}
@@ -1812,6 +1948,7 @@ def submit_turing_evaluation(
     )
 
     metrics = res["session_metrics"]
+    consensus = _global_turing_session.compute_consensus_metrics()
     scoreboard_md = (
         f"### 📊 Cumulative Clinical Turing Test Telemetry\n\n"
         f"| Metric | Current Session Score |\n"
@@ -1819,12 +1956,15 @@ def submit_turing_evaluation(
         f"| **Total Cases Evaluated** | `{metrics['total_evaluated']}` |\n"
         f"| **Reader Accuracy** | `{metrics['reader_accuracy_pct']}%` |\n"
         f"| **AI Turing Fooling Rate** | `{metrics['turing_fooling_rate_pct']}%` (Synthetic judged Real) |\n"
+        f"| **Side-by-Side Pair Fooling** | `{consensus['side_by_side_fooling_rate_pct']}%` ({consensus['side_by_side_pair_trials']} pairs) |\n"
+        f"| **Inter-Rater Consensus** | `{consensus['inter_rater_consensus_pct']}%` ({consensus['multi_reader_cases']} multi-reader cases) |\n"
         f"| **Real OCT Accuracy** | `{metrics['real_accuracy_pct']}%` ({metrics['real_count']} cases) |\n"
         f"| **Synthetic OCT Accuracy** | `{metrics['synthetic_accuracy_pct']}%` ({metrics['synthetic_count']} cases) |\n"
         f"| **Mean Realism Score** | `{metrics['mean_realism_score']} / 5.0` |\n"
         f"| **Mean Layer Definition** | `{metrics['mean_layer_clarity']} / 5.0` |\n\n"
         f"> **Turing Indistinguishability Status**:\n"
-        f"> {metrics['turing_verdict']}\n"
+        f"> {metrics['turing_verdict']}\n\n"
+        f"*Audit telemetry flywheel persisted to `outputs/evaluation_reports/turing_audit_flywheel.json` & `.csv`.*"
     )
 
     return verdict_md, scoreboard_md, f"Case {case_id} Recorded", metrics
@@ -1891,6 +2031,307 @@ def play_voice_cue_sample(cue_name: str) -> Tuple[Optional[str], str]:
     text, audio_path = get_telugu_voice_cue(cue_name)
     md = f"**వాయిస్ గైడెన్స్ (Voice Cue):** *\"{text}\"*"
     return audio_path, md
+
+
+# ---------------------------------------------------------------------------
+# Feature Handlers: Multi-Seed Uncertainty, Longitudinal, Offline Queue, Referral, Turing Pair
+# ---------------------------------------------------------------------------
+
+def run_multiseed_uncertainty_ui(
+    fundus_img: Optional[Image.Image],
+    disease_scenario: str,
+    volume_3d: Optional[np.ndarray],
+    slice_idx: int,
+    mode_3d: str,
+    slice_x: int,
+    slice_z: int,
+    depth_scale: float,
+) -> Tuple[np.ndarray, str, go.Figure, str]:
+    """Computes K=4 stochastic diffusion candidates and renders 2D/3D uncertainty overlays."""
+    vol = get_or_synthesize_volume(volume_3d, fundus_img=fundus_img)
+    unc_map = get_or_compute_uncertainty_map(
+        vol,
+        fundus_img=fundus_img,
+        disease_scenario=disease_scenario,
+        num_candidates=4,
+        force_recompute=(fundus_img is not None),
+    )
+    s_idx = int(np.clip(slice_idx, 0, len(vol) - 1))
+    bscan_unc = overlay_uncertainty_on_bscan(
+        vol[s_idx],
+        unc_map.normalized_uncertainty[s_idx],
+        alpha=0.50,
+        risk_threshold=unc_map.risk_threshold,
+    )
+    fig_unc = create_uncertainty_3d_figure(
+        volume=vol,
+        uncertainty_volume=unc_map.normalized_uncertainty,
+        slice_y=s_idx,
+        slice_x=int(slice_x),
+        slice_z=int(slice_z),
+        depth_scale=float(depth_scale),
+    )
+    _, card_html = render_slice_view(vol, s_idx, "Epistemic Uncertainty & Hallucination Risk")
+    status_md = (
+        f"**Uncertainty Computed ({unc_map.num_candidates} candidates):** "
+        f"Risk=`{unc_map.risk_level}` | Extrapolation Area=`{unc_map.hallucination_risk_pct:.1f}%` | "
+        f"Anchored Confidence=`{unc_map.anchored_confidence_pct:.1f}%`"
+    )
+    return bscan_unc, card_html, fig_unc, status_md
+
+
+def run_longitudinal_comparison_ui(
+    baseline_label: str,
+    custom_baseline_img: Optional[np.ndarray],
+    volume_3d: Optional[np.ndarray],
+    slice_idx: int,
+    simulation_mode: str,
+) -> Tuple[Optional[np.ndarray], str, Dict[str, Any]]:
+    """Computes visit-over-visit thickness deltas (Delta um) against a baseline scan."""
+    store = get_longitudinal_store()
+    visit = store.get_visit_by_label(baseline_label) if baseline_label else (store.visits[0] if store.visits else None)
+
+    if custom_baseline_img is not None:
+        base_bscan = np.asarray(custom_baseline_img)
+        pid = "PID-CUSTOM"
+        vid = "CUSTOM-UPLOAD"
+        bdate = "Uploaded Baseline"
+        eye = "OD"
+    elif visit is not None:
+        base_bscan = store.load_visit_bscan(visit)
+        pid = visit.patient_id
+        vid = visit.visit_id
+        bdate = visit.visit_date
+        eye = visit.eye
+    else:
+        return None, "⚠️ No baseline scan available.", {}
+
+    vol = get_or_synthesize_volume(volume_3d)
+    s_idx = int(np.clip(slice_idx, 0, len(vol) - 1))
+    curr_bscan = vol[s_idx].copy()
+
+    # Optional progression simulation presets for immediate clinical demo
+    if "Fluid" in str(simulation_mode):
+        curr_bscan = base_bscan.copy()
+        h, w = curr_bscan.shape[:2]
+        x = np.linspace(-1.0, 1.0, w)
+        foveal_swell = (16.0 * np.exp(-((x / 0.35) ** 2))).astype(np.int32)
+        shifted = np.zeros_like(curr_bscan)
+        for col in range(w):
+            shift = int(foveal_swell[col])
+            shifted[min(h - 1, 130 + shift):, col] = curr_bscan[130:h - shift, col]
+            shifted[:130, col] = curr_bscan[:130, col]
+            shifted[128:130 + shift, col] = 52
+        curr_bscan = shifted
+    elif "Thinning" in str(simulation_mode):
+        curr_bscan = base_bscan.copy()
+        h, w = curr_bscan.shape[:2]
+        x = np.linspace(-1.0, 1.0, w)
+        thin_shift = (10.0 * np.exp(-((x / 0.45) ** 2))).astype(np.int32)
+        shifted = np.zeros_like(curr_bscan)
+        for col in range(w):
+            sh = int(thin_shift[col])
+            shifted[:125, col] = curr_bscan[:125, col]
+            shifted[125:h - sh, col] = curr_bscan[125 + sh:, col]
+        curr_bscan = shifted
+
+    report = compute_longitudinal_delta(
+        baseline_bscan=base_bscan,
+        current_bscan=curr_bscan,
+        patient_id=pid,
+        baseline_visit_id=vid,
+        baseline_date=bdate,
+        eye=eye,
+        render_figure=True,
+    )
+    html_card = format_longitudinal_html(report)
+    return report.comparison_figure, html_card, report.to_dict()
+
+
+def save_longitudinal_visit_ui(
+    patient_id: str,
+    eye: str,
+    volume_3d: Optional[np.ndarray],
+    slice_idx: int,
+    clinical_note: str,
+) -> Tuple[Any, str]:
+    """Saves the active Studio B-scan as a new longitudinal baseline visit."""
+    store = get_longitudinal_store()
+    vol = get_or_synthesize_volume(volume_3d)
+    s_idx = int(np.clip(slice_idx, 0, len(vol) - 1))
+    snap = store.save_visit(
+        patient_id=patient_id or "PID-AP-101",
+        bscan=vol[s_idx],
+        eye="OD" if "OD" in str(eye) else ("OS" if "OS" in str(eye) else str(eye)),
+        clinical_note=clinical_note or "Saved from Studio",
+    )
+    choices = store.list_baseline_choices()
+    latest_label = f"{snap.patient_id} | {snap.visit_date} | {snap.eye} ({snap.visit_id})"
+    return gr.update(choices=choices, value=latest_label), f"✅ Saved visit `{snap.visit_id}` (Mean: `{snap.mean_thickness_um:.1f} µm`)."
+
+
+def queue_capture_offline_ui(
+    captured_frame: Optional[np.ndarray],
+    upload_frame: Optional[np.ndarray],
+    patient_id: str,
+    eye: str,
+    offline_mode: bool,
+    focus_thresh: float,
+) -> Tuple[str, str]:
+    """Queues an auto-captured or uploaded frame into the offline-first edge screening queue."""
+    global _last_auto_captured_frame
+    target = captured_frame if captured_frame is not None else (_last_auto_captured_frame if _last_auto_captured_frame is not None else upload_frame)
+    if target is None:
+        target = create_demo_fundus(blur_level=0.0)
+
+    decision = _global_auto_capture_engine.process_frame(target, draw_overlay=False)
+    ag = decision.actionable_guidance
+    guidance_str = ag.primary_instruction if ag else decision.feedback_message
+    clarity = float(decision.metrics.get("clarity_score", 0.0))
+    qc_passed = bool(clarity >= focus_thresh and decision.is_optic_disc_valid and decision.is_macula_valid)
+
+    queue = get_offline_queue()
+    case = queue.enqueue_capture(
+        frame=target,
+        patient_id=patient_id or "PID-CAMP-001",
+        eye=eye or "OD",
+        clarity_score=clarity,
+        qc_passed=qc_passed,
+        retake_guidance=guidance_str,
+        offline_mode=bool(offline_mode),
+    )
+    status_msg = (
+        f"{'🟡 Queued Offline' if offline_mode else '🟢 Captured & Synced'}: `{case.queue_id}` "
+        f"(QC: `{case.qc_status}`, Guidance: {case.retake_guidance})"
+    )
+    return queue.format_queue_markdown(), status_msg
+
+
+def sync_offline_queue_ui() -> Tuple[str, str, Optional[Image.Image]]:
+    """Syncs all pending offline captures when connectivity returns and returns latest image."""
+    queue = get_offline_queue()
+    res = queue.sync_pending()
+    latest_img = queue.get_latest_synced_or_pending_image()
+    msg = f"🔄 Synced `{res['synced_count']}` pending capture(s); `{res['remaining_offline']}` remaining offline."
+    return queue.format_queue_markdown(), msg, latest_img
+
+
+def export_referral_ui(
+    patient_id: str,
+    eye: str,
+    volume_3d: Optional[np.ndarray],
+    slice_idx: int,
+    studio_url: str,
+    referral_notes: str,
+    telemetry: Optional[Dict[str, Any]],
+) -> Tuple[Optional[str], Optional[str], str, Dict[str, Any]]:
+    """Generates a 1-click PDF Clinical Referral Card and HL7 FHIR R4 Bundle JSON."""
+    global _last_hud_image, _last_pred_telemetry
+    vol = get_or_synthesize_volume(volume_3d)
+    s_idx = int(np.clip(slice_idx, 0, len(vol) - 1))
+    raw_bscan = vol[s_idx]
+    bscan_rgb, _ = render_slice_view(vol, s_idx, "8-Layer Retinal Boundaries")
+    hud_img = _last_hud_image if _last_hud_image is not None else create_demo_fundus(blur_level=0.0)
+    tel = telemetry if isinstance(telemetry, dict) and telemetry else (_last_pred_telemetry or {
+        "model_b_3d_multimodal": {"amd_likelihood": 0.08, "control_likelihood": 0.92},
+        "model_a_2d_baseline": {"amd_likelihood": 0.22, "control_likelihood": 0.78},
+        "oct_fusion_weight": 57.5,
+        "fundus_fusion_weight": 42.5,
+        "qc": {"status": "PASS", "clarity_score": 0.88},
+    })
+
+    unc_summary = None
+    if _last_uncertainty_map is not None:
+        unc_summary = {
+            "risk_level": _last_uncertainty_map.risk_level,
+            "hallucination_risk_pct": _last_uncertainty_map.hallucination_risk_pct,
+        }
+
+    eye_clean = "OD" if "OD" in str(eye) else ("OS" if "OS" in str(eye) else "OU")
+    pkg = export_clinical_referral_package(
+        patient_id=patient_id or "PID-AP-101",
+        eye=eye_clean,
+        hud_image=hud_img,
+        bscan_image=bscan_rgb,
+        raw_bscan=raw_bscan,
+        telemetry=tel,
+        studio_url=studio_url or "https://huggingface.co/spaces/Charan9441/NyX-Vision",
+        uncertainty_summary=unc_summary,
+        notes=referral_notes or "",
+    )
+    status_md = (
+        f"✅ **Referral Package Ready** (`{pkg['bundle_id']}`)\n\n"
+        f"- **PDF Referral Card**: `{os.path.basename(pkg['pdf_path'])}`\n"
+        f"- **HL7 FHIR R4 Bundle**: `{os.path.basename(pkg['fhir_path'])}`"
+    )
+    return pkg["pdf_path"], pkg["fhir_path"], status_md, pkg["fhir_bundle"]
+
+
+def load_turing_pair_ui() -> Tuple[Optional[np.ndarray], Optional[np.ndarray], str, str, str, str]:
+    """Loads a randomized Side-by-Side Real vs. Synthetic OCT pair for blinded clinician rating."""
+    global _global_turing_session
+    pair = _global_turing_session.get_blind_pair()
+    if not pair:
+        return None, None, "", "", "No cases available.", "N/A"
+    left_arr = np.array(Image.open(pair["left_image_path"]))
+    right_arr = np.array(Image.open(pair["right_image_path"]))
+    prompt = (
+        f"🔍 **Side-by-Side Blinded Pair Ready** (Trial #{pair['total_pair_trials'] + 1})\n\n"
+        f"Examine Scan A (Left) and Scan B (Right), choose which is the authentic In-Vivo Clinical OCT, and rate both for anatomical realism."
+    )
+    return left_arr, right_arr, pair["left_case_id"], pair["right_case_id"], prompt, f"Cohort Pair: {pair['left_pathology']} vs {pair['right_pathology']}"
+
+
+def submit_turing_pair_ui(
+    left_case_id: str,
+    right_case_id: str,
+    chosen_real_side: str,
+    left_realism: int,
+    right_realism: int,
+    reader_role: str,
+    reader_id: str,
+    notes: str,
+) -> Tuple[str, str, Optional[np.ndarray], Dict[str, Any]]:
+    """Submits a blinded side-by-side pair rating and updates the Turing audit flywheel."""
+    global _global_turing_session
+    if not left_case_id or not right_case_id:
+        return "⚠️ Load a side-by-side pair first.", "", None, {}
+
+    res = _global_turing_session.submit_pair_evaluation(
+        left_case_id=left_case_id,
+        right_case_id=right_case_id,
+        chosen_real_side=chosen_real_side,
+        left_realism_score=int(left_realism),
+        right_realism_score=int(right_realism),
+        reader_role=reader_role,
+        reader_id=reader_id,
+        reader_notes=notes,
+    )
+    badge = "🎭 **TURING SUCCESS (Fooled)**" if res["was_fooled"] else "✅ **CORRECTLY DISCRIMINATED**"
+    verdict_md = (
+        f"### {badge}\n\n"
+        f"- **Your Choice for Real OCT**: `{res['chosen_real_side']}` | **Actual Real OCT**: `{res['true_real_side']}`\n"
+        f"- **Scan A (Left)**: `{res['left_ground_truth']}` (Realism `{res['left_realism_score']}/5`)\n"
+        f"- **Scan B (Right)**: `{res['right_ground_truth']}` (Realism `{res['right_realism_score']}/5`)\n"
+    )
+    m = res["session_metrics"]
+    c = res["flywheel_summary"]["consensus_flywheel"]
+    scoreboard_md = (
+        f"### 📊 Active Clinical Turing Flywheel\n\n"
+        f"| Metric | Value |\n| :--- | :--- |\n"
+        f"| **Total Single+Pair Ratings** | `{m['total_evaluated']}` |\n"
+        f"| **Single-Scan Fooling Rate** | `{m['turing_fooling_rate_pct']}%` |\n"
+        f"| **Side-by-Side Pair Fooling** | `{c['side_by_side_fooling_rate_pct']}%` ({c['side_by_side_pair_trials']} pairs) |\n"
+        f"| **Inter-Rater Consensus** | `{c['inter_rater_consensus_pct']}%` |\n"
+        f"| **Mean Realism** | `{m['mean_realism_score']} / 5.0` |\n"
+    )
+    chart = _global_turing_session.render_flywheel_chart()
+    return verdict_md, scoreboard_md, chart, res["flywheel_summary"]
+
+
+def refresh_turing_flywheel_chart_ui() -> np.ndarray:
+    global _global_turing_session
+    return _global_turing_session.render_flywheel_chart()
 
 
 # ---------------------------------------------------------------------------
@@ -2485,24 +2926,17 @@ def build_app() -> gr.Blocks:
         demo.css = CUSTOM_CSS
         demo.head = HEAD_SCRIPTS
 
-        # Top Bar (App name, subtitle, theme toggle and status)
+        # Compact Single-Line Header
         gr.HTML(
             """
-            <div class="clinical-topbar">
+            <div class="clinical-topbar" style="padding: 6px 0 10px 0; margin-bottom: 8px;">
                 <div class="topbar-brand">
                     <span class="brand-title">NyX Vision</span>
                     <span class="brand-sub">Retinal Generative &amp; Diagnostic Suite</span>
                 </div>
-                <div class="topbar-actions">
-                    <span class="chip-version">v2.4 SaMD</span>
-                    <button class="theme-toggle-btn" onclick="toggleTheme()" title="Toggle Dark/Light Mode">Theme</button>
-                </div>
             </div>
             """
         )
-
-        # CDSCO Regulatory Banner
-        gr.HTML(CDSCO_REGULATORY_BANNER_HTML)
 
         with gr.Tabs():
             # ---------------------------------------------------------------
@@ -2645,6 +3079,7 @@ def build_app() -> gr.Blocks:
                                         "3D Retinal Surface Topography (Foveal Pit)",
                                         "3D Volumetric Isosurface Cloud",
                                         "Complete 3D Composite",
+                                        "3D Epistemic Uncertainty Overlay",
                                     ],
                                     value="3D Multi-Planar Orthogonal Slices (MPR)",
                                     label="3D Architecture",
@@ -2707,6 +3142,7 @@ def build_app() -> gr.Blocks:
                                         "8-Layer Color Mask",
                                         "4-Panel Diagnostic Report",
                                         "En-Face MIP Projection",
+                                        "Epistemic Uncertainty & Hallucination Risk",
                                     ],
                                     value="8-Layer Retinal Boundaries",
                                     label="Display Mode",
@@ -2749,6 +3185,16 @@ def build_app() -> gr.Blocks:
                             </div>
                             """
                         )
+
+                        with gr.Accordion("Generative Hallucination & Epistemic Uncertainty (K=4)", open=False):
+                            btn_compute_uncertainty = gr.Button(
+                                "Compute Multi-Seed Epistemic Uncertainty",
+                                variant="secondary",
+                                size="sm",
+                            )
+                            uncertainty_status_md = gr.Markdown(
+                                value="*Computes pixel-wise cross-trajectory variance to separate fundus-anchored regions from generative extrapolation.*"
+                            )
 
                         with gr.Row():
                             with gr.Column(scale=6):
@@ -2799,6 +3245,23 @@ def build_app() -> gr.Blocks:
                             btn_diag_audio = gr.Button("Generate Voice Report", variant="secondary")
                             diag_audio_player = gr.Audio(label="Voice Narration", type="filepath", interactive=False)
                             diag_audio_md = gr.Markdown()
+
+                        with gr.Accordion("One-Click Clinical Referral & FHIR R4 Export", open=False):
+                            referral_studio_url = gr.Textbox(
+                                value="https://huggingface.co/spaces/Charan9441/NyX-Vision",
+                                label="Interactive 3D Studio QR Target URL",
+                            )
+                            referral_notes_in = gr.Textbox(
+                                placeholder="Optional specialist referral notes (e.g., macular elevation, follow-up interval)...",
+                                label="Physician Referral Notes",
+                                lines=2,
+                            )
+                            btn_export_referral = gr.Button("Generate Referral Card (PDF + FHIR R4)", variant="primary", size="sm")
+                            referral_status_md = gr.Markdown()
+                            with gr.Row():
+                                referral_pdf_file = gr.File(label="Referral Summary (.pdf)", interactive=False)
+                                referral_fhir_file = gr.File(label="HL7 FHIR R4 Bundle (.json)", interactive=False)
+                            referral_fhir_preview = gr.JSON(label="FHIR R4 Bundle Preview", visible=False)
 
                         with gr.Accordion("Diagnostic Telemetry & Audit Log", open=False):
                             telemetry_json = gr.JSON(label="Numerical Telemetry")
@@ -3123,6 +3586,45 @@ def build_app() -> gr.Blocks:
                     outputs=[diag_audio_player, diag_audio_md],
                 )
 
+                btn_compute_uncertainty.click(
+                    fn=run_multiseed_uncertainty_ui,
+                    inputs=[
+                        fundus_input,
+                        disease_scenario_select,
+                        volume_state,
+                        slice_slider,
+                        mode_3d_select,
+                        slice_x_slider,
+                        slice_z_slider,
+                        depth_scale_slider,
+                    ],
+                    outputs=[
+                        bscan_viewer,
+                        thickness_html_card,
+                        oct_3d_plot,
+                        uncertainty_status_md,
+                    ],
+                )
+
+                btn_export_referral.click(
+                    fn=export_referral_ui,
+                    inputs=[
+                        diag_patient_id,
+                        expected_eye_radio,
+                        volume_state,
+                        slice_slider,
+                        referral_studio_url,
+                        referral_notes_in,
+                        telemetry_json,
+                    ],
+                    outputs=[
+                        referral_pdf_file,
+                        referral_fhir_file,
+                        referral_status_md,
+                        referral_fhir_preview,
+                    ],
+                )
+
             # ---------------------------------------------------------------
             # TAB 2: Real-Time Auto-Capture Video Stream
             # ---------------------------------------------------------------
@@ -3263,6 +3765,31 @@ def build_app() -> gr.Blocks:
                     outputs=[fundus_input],
                 )
 
+                with gr.Accordion("Edge-Device Offline Capture Queue & Connectivity Sync", open=True):
+                    gr.Markdown(
+                        "<small style='color: var(--text-muted);'>Rural camp offline-first queue: captures & actionable retake instructions persist locally when internet is unavailable and batch-sync once connectivity returns.</small>"
+                    )
+                    with gr.Row():
+                        offline_mode_cb = gr.Checkbox(value=True, label="Offline Camp Mode (Queue Locally)")
+                        edge_patient_id = gr.Textbox(value="PID-CAMP-101", label="Camp Patient ID")
+                        edge_eye_radio = gr.Radio(choices=["OD", "OS"], value="OD", label="Eye")
+                    with gr.Row():
+                        btn_queue_offline = gr.Button("Queue Frame to Offline Edge Storage", variant="secondary")
+                        btn_sync_offline = gr.Button("Sync Pending Offline Queue -> Studio", variant="primary")
+                    edge_sync_status_md = gr.Markdown(value="*Edge storage ready.*")
+                    edge_queue_md = gr.Markdown(value=lambda: get_offline_queue().format_queue_markdown())
+
+                btn_queue_offline.click(
+                    fn=queue_capture_offline_ui,
+                    inputs=[captured_box, upload_feed, edge_patient_id, edge_eye_radio, offline_mode_cb, focus_thresh],
+                    outputs=[edge_queue_md, edge_sync_status_md],
+                )
+                btn_sync_offline.click(
+                    fn=sync_offline_queue_ui,
+                    inputs=[],
+                    outputs=[edge_queue_md, edge_sync_status_md, fundus_input],
+                )
+
             # ---------------------------------------------------------------
             # TAB 3: Clinical Turing Test (Real vs. Synthetic OCT)
             # ---------------------------------------------------------------
@@ -3274,94 +3801,138 @@ def build_app() -> gr.Blocks:
                     """
                 )
                 with gr.Row():
-                    with gr.Column(scale=6):
-                        turing_img_viewer = gr.Image(
-                            label="Blinded Retinal OCT B-Scan (256x256)",
-                            type="numpy",
-                            interactive=False,
-                        )
+                    turing_reader_role = gr.Dropdown(
+                        choices=["Retinal Specialist", "General Ophthalmologist", "Optometrist", "AI Researcher"],
+                        value="Ophthalmologist" if False else "General Ophthalmologist",
+                        label="Clinician / Reader Role",
+                    )
+                    turing_reader_id = gr.Textbox(
+                        value="clinician_01",
+                        label="Reader Identifier (De-identified)",
+                    )
+
+                with gr.Tabs():
+                    with gr.TabItem("Single Scan Blinded Trial"):
                         with gr.Row():
-                            load_case_btn = gr.Button("Load Next Blind Case", variant="primary")
-                            reset_turing_btn = gr.Button("Reset Study Session", variant="secondary")
+                            with gr.Column(scale=6):
+                                turing_img_viewer = gr.Image(
+                                    label="Blinded Retinal OCT B-Scan (256x256)",
+                                    type="numpy",
+                                    interactive=False,
+                                )
+                                with gr.Row():
+                                    load_case_btn = gr.Button("Load Next Blind Case", variant="primary")
+                                    reset_turing_btn = gr.Button("Reset Study Session", variant="secondary")
+
+                                with gr.Row():
+                                    turing_case_id_display = gr.Textbox(label="Case Identifier", interactive=False)
+                                    turing_pathology_display = gr.Textbox(label="Clinical Cohort", interactive=False)
+                                    turing_difficulty_display = gr.Textbox(label="Difficulty Rating", interactive=False)
+
+                                hidden_case_id = gr.Textbox(visible=False)
+
+                            with gr.Column(scale=6):
+                                gr.Markdown("#### Clinician Discrimination Evaluation")
+                                reader_choice = gr.Radio(
+                                    choices=[
+                                        "Real In-Vivo Clinical OCT B-Scan",
+                                        "Synthetic Generative OCT B-Scan",
+                                    ],
+                                    label="Your Clinical Discrimination Judgment:",
+                                    value="Real In-Vivo Clinical OCT B-Scan",
+                                )
+                                confidence_slider = gr.Slider(
+                                    minimum=50.0,
+                                    maximum=100.0,
+                                    value=80.0,
+                                    step=5.0,
+                                    label="Diagnostic Confidence (%)",
+                                )
+                                with gr.Row():
+                                    realism_slider = gr.Slider(
+                                        minimum=1,
+                                        maximum=5,
+                                        value=4,
+                                        step=1,
+                                        label="Laminar Realism (1=Artificial, 5=Indistinguishable)",
+                                    )
+                                    layer_clarity_slider = gr.Slider(
+                                        minimum=1,
+                                        maximum=5,
+                                        value=4,
+                                        step=1,
+                                        label="Retinal Boundary Definition (1=Diffuse, 5=Pristine)",
+                                    )
+
+                                observed_artifacts = gr.CheckboxGroup(
+                                    choices=[
+                                        "Speckle Incoherence",
+                                        "ILM Discontinuity",
+                                        "RPE Hyper-reflection Halos",
+                                        "Foveal Depression Distortion",
+                                        "Optical Shadowing Deficit",
+                                        "None / Anatomically Natural",
+                                    ],
+                                    value=["None / Anatomically Natural"],
+                                    label="Visual Quality & Generative Artifacts Observed:",
+                                )
+                                reader_notes = gr.Textbox(
+                                    label="Ophthalmic Reader Field Notes:",
+                                    placeholder="Document anatomical biomarkers (e.g., EZ continuity, drusenoid elevation)...",
+                                    lines=2,
+                                )
+
+                                submit_turing_btn = gr.Button("Submit Reader Judgment & Reveal Ground Truth", variant="primary")
+                                turing_narrate_btn = gr.Button("Narrate Ground Truth in Telugu", variant="secondary")
+                                turing_audio_player = gr.Audio(label="Voice Narration", type="filepath", interactive=False)
+                                turing_transcript_box = gr.Markdown()
 
                         with gr.Row():
-                            turing_case_id_display = gr.Textbox(label="Case Identifier", interactive=False)
-                            turing_pathology_display = gr.Textbox(label="Clinical Cohort", interactive=False)
-                            turing_difficulty_display = gr.Textbox(label="Difficulty Rating", interactive=False)
+                            with gr.Column(scale=6):
+                                turing_verdict_box = gr.Markdown(
+                                    value="*Click 'Load Next Blind Case' to begin a clinician discrimination trial.*"
+                                )
+                            with gr.Column(scale=6):
+                                turing_scoreboard_box = gr.Markdown(
+                                    value="*Cumulative session metrics will populate as you evaluate cases.*"
+                                )
+                                turing_progress_text = gr.Textbox(
+                                    label="Reader Evaluation Progress",
+                                    interactive=False,
+                                    value="Evaluated: 0 benchmark cases",
+                                )
+                                turing_metrics_json = gr.JSON(label="Telemetry Metrics", visible=False)
 
-                        hidden_case_id = gr.Textbox(visible=False)
-
-                    with gr.Column(scale=6):
-                        gr.Markdown("#### Clinician Discrimination Evaluation")
-                        reader_choice = gr.Radio(
-                            choices=[
-                                "Real In-Vivo Clinical OCT B-Scan",
-                                "Synthetic Generative OCT B-Scan",
-                            ],
-                            label="Your Clinical Discrimination Judgment:",
-                            value="Real In-Vivo Clinical OCT B-Scan",
-                        )
-                        confidence_slider = gr.Slider(
-                            minimum=50.0,
-                            maximum=100.0,
-                            value=80.0,
-                            step=5.0,
-                            label="Diagnostic Confidence (%)",
+                    with gr.TabItem("Side-by-Side Real vs. Synthetic Rating"):
+                        gr.Markdown(
+                            "Blindly compare randomized Real vs. Synthetic OCT slices side-by-side to feed the active consensus & fidelity flywheel."
                         )
                         with gr.Row():
-                            realism_slider = gr.Slider(
-                                minimum=1,
-                                maximum=5,
-                                value=4,
-                                step=1,
-                                label="Laminar Realism (1=Artificial, 5=Indistinguishable)",
+                            pair_left_img = gr.Image(label="Scan A (Left)", type="numpy", interactive=False)
+                            pair_right_img = gr.Image(label="Scan B (Right)", type="numpy", interactive=False)
+                        pair_left_id = gr.Textbox(visible=False)
+                        pair_right_id = gr.Textbox(visible=False)
+                        pair_cohort_info = gr.Textbox(label="Pair Cohort Context", interactive=False)
+                        with gr.Row():
+                            btn_load_pair = gr.Button("Load Random Side-by-Side Pair", variant="primary")
+                        with gr.Row():
+                            pair_real_choice = gr.Radio(
+                                choices=["Scan A (Left) is Real OCT", "Scan B (Right) is Real OCT"],
+                                value="Scan A (Left) is Real OCT",
+                                label="Which scan is the genuine In-Vivo Clinical OCT?",
                             )
-                            layer_clarity_slider = gr.Slider(
-                                minimum=1,
-                                maximum=5,
-                                value=4,
-                                step=1,
-                                label="Retinal Boundary Definition (1=Diffuse, 5=Pristine)",
-                            )
+                            pair_left_realism = gr.Slider(1, 5, value=4, step=1, label="Scan A Realism (1-5)")
+                            pair_right_realism = gr.Slider(1, 5, value=4, step=1, label="Scan B Realism (1-5)")
+                        pair_notes = gr.Textbox(label="Side-by-Side Comparison Notes", lines=1)
+                        btn_submit_pair = gr.Button("Submit Side-by-Side Rating -> Audit Flywheel", variant="primary")
+                        with gr.Row():
+                            pair_verdict_md = gr.Markdown("*Load a side-by-side pair to begin.*")
+                            pair_scoreboard_md = gr.Markdown()
+                        pair_flywheel_json = gr.JSON(label="Flywheel Audit JSON", visible=False)
 
-                        observed_artifacts = gr.CheckboxGroup(
-                            choices=[
-                                "Speckle Incoherence",
-                                "ILM Discontinuity",
-                                "RPE Hyper-reflection Halos",
-                                "Foveal Depression Distortion",
-                                "Optical Shadowing Deficit",
-                                "None / Anatomically Natural",
-                            ],
-                            value=["None / Anatomically Natural"],
-                            label="Visual Quality & Generative Artifacts Observed:",
-                        )
-                        reader_notes = gr.Textbox(
-                            label="Ophthalmic Reader Field Notes:",
-                            placeholder="Document anatomical biomarkers (e.g., EZ continuity, drusenoid elevation)...",
-                            lines=2,
-                        )
-
-                        submit_turing_btn = gr.Button("Submit Reader Judgment & Reveal Ground Truth", variant="primary")
-                        turing_narrate_btn = gr.Button("Narrate Ground Truth in Telugu", variant="secondary")
-                        turing_audio_player = gr.Audio(label="Voice Narration", type="filepath", interactive=False)
-                        turing_transcript_box = gr.Markdown()
-
-                with gr.Row():
-                    with gr.Column(scale=6):
-                        turing_verdict_box = gr.Markdown(
-                            value="*Click 'Load Next Blind Case' to begin a clinician discrimination trial.*"
-                        )
-                    with gr.Column(scale=6):
-                        turing_scoreboard_box = gr.Markdown(
-                            value="*Cumulative session metrics will populate as you evaluate cases.*"
-                        )
-                        turing_progress_text = gr.Textbox(
-                            label="Reader Evaluation Progress",
-                            interactive=False,
-                            value="Evaluated: 0 benchmark cases",
-                        )
-                        turing_metrics_json = gr.JSON(label="Telemetry Metrics", visible=False)
+                with gr.Accordion("Active Clinical Turing Test Audit Flywheel Chart", open=False):
+                    btn_refresh_flywheel = gr.Button("Refresh Audit Flywheel Telemetry Chart", size="sm")
+                    turing_flywheel_chart = gr.Image(label="Fidelity & Consensus Telemetry", type="numpy")
 
                 load_case_btn.click(
                     fn=load_turing_case,
@@ -3387,6 +3958,8 @@ def build_app() -> gr.Blocks:
                         layer_clarity_slider,
                         observed_artifacts,
                         reader_notes,
+                        turing_reader_role,
+                        turing_reader_id,
                     ],
                     outputs=[
                         turing_verdict_box,
@@ -3394,6 +3967,33 @@ def build_app() -> gr.Blocks:
                         turing_progress_text,
                         turing_metrics_json,
                     ],
+                )
+
+                btn_load_pair.click(
+                    fn=load_turing_pair_ui,
+                    inputs=[],
+                    outputs=[pair_left_img, pair_right_img, pair_left_id, pair_right_id, pair_verdict_md, pair_cohort_info],
+                )
+
+                btn_submit_pair.click(
+                    fn=submit_turing_pair_ui,
+                    inputs=[
+                        pair_left_id,
+                        pair_right_id,
+                        pair_real_choice,
+                        pair_left_realism,
+                        pair_right_realism,
+                        turing_reader_role,
+                        turing_reader_id,
+                        pair_notes,
+                    ],
+                    outputs=[pair_verdict_md, pair_scoreboard_md, turing_flywheel_chart, pair_flywheel_json],
+                )
+
+                btn_refresh_flywheel.click(
+                    fn=refresh_turing_flywheel_chart_ui,
+                    inputs=[],
+                    outputs=[turing_flywheel_chart],
                 )
 
                 turing_narrate_btn.click(
@@ -3410,6 +4010,62 @@ def build_app() -> gr.Blocks:
                         turing_scoreboard_box,
                         turing_metrics_json,
                     ],
+                )
+
+            # ---------------------------------------------------------------
+            # TAB: Longitudinal Progression Tracking (Visit-over-Visit Delta)
+            # ---------------------------------------------------------------
+            with gr.TabItem("Longitudinal Tracking"):
+                gr.Markdown(
+                    """
+                    ### Longitudinal Retinal Progression Tracking (Visit-over-Visit Δ µm)
+                    Compare a patient's historical baseline OCT scan (e.g., `PID-AP-101` from 6 months ago) against the current visit to track micron-level thickening (fluid accumulation) or thinning across all 8 retinal bands.
+                    """
+                )
+                with gr.Row():
+                    with gr.Column(scale=5):
+                        long_baseline_dropdown = gr.Dropdown(
+                            choices=get_longitudinal_store().list_baseline_choices(),
+                            value=(get_longitudinal_store().list_baseline_choices()[0] if get_longitudinal_store().list_baseline_choices() else None),
+                            label="Select Historical Baseline Visit",
+                        )
+                        long_custom_baseline = gr.Image(
+                            label="Optional: Upload External Baseline B-Scan",
+                            type="numpy",
+                            height=180,
+                        )
+                        long_sim_mode = gr.Radio(
+                            choices=[
+                                "Use Active Studio OCT Slice",
+                                "Simulate Follow-up: +25 µm Fluid Accumulation",
+                                "Simulate Follow-up: -18 µm Atrophic Thinning",
+                            ],
+                            value="Simulate Follow-up: +25 µm Fluid Accumulation",
+                            label="Current Visit Source / Progression Scenario",
+                        )
+                        btn_run_longitudinal = gr.Button("Compare Visit-over-Visit Delta (Δ µm)", variant="primary")
+
+                        with gr.Accordion("Save Current Studio Scan as New Visit", open=False):
+                            save_visit_pid = gr.Textbox(value="PID-AP-101", label="Patient ID")
+                            save_visit_eye = gr.Radio(choices=["OD", "OS"], value="OD", label="Eye")
+                            save_visit_note = gr.Textbox(value="Routine longitudinal follow-up", label="Clinical Note")
+                            btn_save_visit = gr.Button("Save Current Studio Slice to Patient History", variant="secondary")
+                            save_visit_status = gr.Markdown()
+
+                    with gr.Column(scale=7):
+                        long_figure_out = gr.Image(label="Baseline vs. Current Profile & 8-Layer Delta (Δ µm)", type="numpy")
+                        long_html_out = gr.HTML(value="<div class='card-telemetry'>Select a baseline visit and click Compare to inspect micron-level progression deltas.</div>")
+                        long_json_out = gr.JSON(label="Longitudinal Delta Telemetry", visible=False)
+
+                btn_run_longitudinal.click(
+                    fn=run_longitudinal_comparison_ui,
+                    inputs=[long_baseline_dropdown, long_custom_baseline, volume_state, slice_slider, long_sim_mode],
+                    outputs=[long_figure_out, long_html_out, long_json_out],
+                )
+                btn_save_visit.click(
+                    fn=save_longitudinal_visit_ui,
+                    inputs=[save_visit_pid, save_visit_eye, volume_state, slice_slider, save_visit_note],
+                    outputs=[long_baseline_dropdown, save_visit_status],
                 )
 
             # ---------------------------------------------------------------

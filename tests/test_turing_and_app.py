@@ -304,3 +304,60 @@ def test_comparative_classification_and_auroc_ci():
     assert "auroc_uplift" in telemetry
     assert telemetry["model_a_2d_baseline"]["auroc"] == 0.846
     assert telemetry["model_b_3d_multimodal"]["auroc"] == 0.942
+
+
+def test_new_clinical_features_app_integration(tmp_path):
+    """Verifies app.py UI handlers for Uncertainty, Longitudinal, Offline Queue, Referral, and Turing Pair."""
+    vol_3d = app.get_or_synthesize_volume(None)
+
+    # 1. Generative Uncertainty 2D & 3D
+    unc_img, unc_card = app.render_slice_view(vol_3d, 16, "Epistemic Uncertainty & Hallucination Risk")
+    assert unc_img.shape == (256, 256, 3)
+    assert "Epistemic Uncertainty" in unc_card
+    fig_unc = app.render_3d_volume_view(vol_3d, mode_3d="3D Epistemic Uncertainty Overlay")
+    assert len(fig_unc.data) >= 3
+
+    # 2. Longitudinal Progression Tracking
+    fig_long, long_html, long_dict = app.run_longitudinal_comparison_ui(
+        baseline_label="PID-AP-101",
+        custom_baseline_img=None,
+        volume_3d=vol_3d,
+        slice_idx=16,
+        simulation_mode="Simulate Follow-up: +25 µm Fluid Accumulation",
+    )
+    assert fig_long is not None and fig_long.ndim == 3
+    assert "Longitudinal Progression" in long_html
+    assert "layer_deltas" in long_dict
+
+    # 3. Offline Edge Queue & Sync
+    sharp = app.create_demo_fundus(blur_level=0.0)
+    q_md, q_status = app.queue_capture_offline_ui(sharp, None, "PID-APP-Q1", "OD", True, 0.50)
+    assert "PID-APP-Q1" in q_md
+    assert "Queued Offline" in q_status
+    s_md, s_status, synced_img = app.sync_offline_queue_ui()
+    assert "Synced" in s_status
+    assert synced_img is not None
+
+    # 4. One-Click Clinical Referral PDF + FHIR
+    pdf_p, fhir_p, ref_md, fhir_json = app.export_referral_ui(
+        patient_id="PID-APP-REF",
+        eye="OD",
+        volume_3d=vol_3d,
+        slice_idx=16,
+        studio_url="https://huggingface.co/spaces/Charan9441/NyX-Vision",
+        referral_notes="Integration test referral",
+        telemetry=None,
+    )
+    assert pdf_p and os.path.exists(pdf_p)
+    assert fhir_p and os.path.exists(fhir_p)
+    assert fhir_json["resourceType"] == "Bundle"
+
+    # 5. Side-by-Side Turing Pair Mode
+    l_img, r_img, l_id, r_id, prompt, cohort_info = app.load_turing_pair_ui()
+    assert l_img is not None and r_img is not None
+    v_md, sb_md, fw_chart, fw_json = app.submit_turing_pair_ui(
+        l_id, r_id, "Scan A (Left) is Real OCT", 4, 4, "Retinal Specialist", "dr_test", "Test pair"
+    )
+    assert "Active Clinical Turing Flywheel" in sb_md
+    assert fw_chart is not None and fw_chart.ndim == 3
+    assert "consensus_flywheel" in fw_json
